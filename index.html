@@ -1,0 +1,514 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Automatic Grand Piano</title>
+
+<!-- Automatic grand piano soundfont -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/soundfont-player/0.12.0/soundfont-player.min.js"></script>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 25px;
+  background: #11131b;
+  color: white;
+  font-family: Arial, sans-serif;
+  text-align: center;
+}
+
+h1 { margin-bottom: 8px; }
+
+.subtitle {
+  color: #a9afc2;
+  margin-bottom: 25px;
+}
+
+.panel {
+  max-width: 850px;
+  margin: 15px auto;
+  padding: 20px;
+  background: #1c2030;
+  border: 1px solid #34394d;
+  border-radius: 14px;
+}
+
+button, select {
+  padding: 11px 17px;
+  margin: 6px;
+  border: 0;
+  border-radius: 8px;
+  font-size: 15px;
+}
+
+button {
+  cursor: pointer;
+  background: #7772ed;
+  color: white;
+}
+
+button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+select {
+  background: #292e40;
+  color: white;
+  max-width: 100%;
+}
+
+#status {
+  color: #a9d8ff;
+  margin: 12px;
+  min-height: 20px;
+}
+
+#detected {
+  font-size: 35px;
+  font-weight: bold;
+  color: #a99cff;
+  margin: 12px;
+}
+
+.keyboard-wrapper {
+  overflow-x: auto;
+  padding: 20px 5px;
+}
+
+#keyboard {
+  position: relative;
+  display: flex;
+  height: 190px;
+  margin: auto;
+  width: max-content;
+  user-select: none;
+  touch-action: none;
+}
+
+.white-key {
+  width: 38px;
+  height: 190px;
+  background: #fff;
+  border: 1px solid #222;
+  border-radius: 0 0 5px 5px;
+  position: relative;
+  z-index: 1;
+  color: #222;
+  flex-shrink: 0;
+}
+
+.white-key.active {
+  background: #bcb6ff;
+}
+
+.black-key {
+  position: absolute;
+  width: 24px;
+  height: 116px;
+  background: #171923;
+  border: 1px solid #555;
+  border-radius: 0 0 5px 5px;
+  z-index: 2;
+  top: 0;
+  color: white;
+}
+
+.black-key.active {
+  background: #7772ed;
+}
+
+.key-label {
+  position: absolute;
+  bottom: 7px;
+  width: 100%;
+  text-align: center;
+  font-size: 10px;
+  pointer-events: none;
+}
+
+.note-info {
+  color: #a9afc2;
+  font-size: 13px;
+  line-height: 1.6;
+}
+</style>
+</head>
+
+<body>
+
+<h1>🎹 Automatic Grand Piano</h1>
+<div class="subtitle">Play your real piano and hear the same notes here.</div>
+
+<div class="panel">
+  <h3>Microphone</h3>
+
+  <select id="micSelect">
+    <option value="">Default microphone</option>
+  </select>
+
+  <br>
+
+  <button id="startBtn" onclick="startListening()">
+    🎤 Allow Microphone & Start
+  </button>
+
+  <button id="stopBtn" onclick="stopListening()" disabled>
+    Stop Listening
+  </button>
+
+  <div id="status">Microphone is off. Click Start to allow access.</div>
+
+  <div id="detected">---</div>
+  <div class="note-info">
+    Detected note from your physical piano
+  </div>
+</div>
+
+<div class="panel">
+  <h3>Onscreen Piano</h3>
+  <div class="note-info">Click or touch the keys to play.</div>
+
+  <div class="keyboard-wrapper">
+    <div id="keyboard"></div>
+  </div>
+</div>
+
+<div class="panel note-info">
+  <b>Sound:</b> Acoustic Grand Piano<br>
+  <b>Keyboard:</b> 61 keys<br>
+  <b>Detection:</b> Automatic pitch recognition<br>
+  <br>
+  Headphones are recommended to prevent the microphone
+  from picking up the piano sound coming from your speakers.
+</div>
+
+<script>
+let audioContext;
+let piano;
+let micStream;
+let analyser;
+let micSource;
+let listening = false;
+let animationId;
+let currentDetectedNote = null;
+let lastPlayedTime = 0;
+
+const keyboard = document.getElementById("keyboard");
+const statusText = document.getElementById("status");
+const detectedText = document.getElementById("detected");
+const micSelect = document.getElementById("micSelect");
+
+const FIRST_NOTE = 36; // C2
+const LAST_NOTE = 96;  // C7
+
+function noteName(midi) {
+  const names = [
+    "C", "C#", "D", "D#", "E", "F",
+    "F#", "G", "G#", "A", "A#", "B"
+  ];
+  return names[midi % 12] + (Math.floor(midi / 12) - 1);
+}
+
+function isBlack(midi) {
+  return [1, 3, 6, 8, 10].includes(midi % 12);
+}
+
+// Create the 61-key keyboard
+function createKeyboard() {
+  const whiteNotes = [];
+
+  for (let midi = FIRST_NOTE; midi <= LAST_NOTE; midi++) {
+    if (!isBlack(midi)) whiteNotes.push(midi);
+  }
+
+  keyboard.style.width = (whiteNotes.length * 38) + "px";
+
+  whiteNotes.forEach(midi => {
+    const key = document.createElement("div");
+    key.className = "white-key";
+    key.dataset.midi = midi;
+
+    const label = document.createElement("span");
+    label.className = "key-label";
+    label.textContent = noteName(midi);
+
+    key.appendChild(label);
+    keyboard.appendChild(key);
+    addKeyEvents(key, midi);
+  });
+
+  for (let midi = FIRST_NOTE; midi <= LAST_NOTE; midi++) {
+    if (!isBlack(midi)) continue;
+
+    const key = document.createElement("div");
+    key.className = "black-key";
+    key.dataset.midi = midi;
+
+    const precedingWhites = whiteNotes.filter(n => n < midi).length;
+    key.style.left = (precedingWhites * 38 - 12) + "px";
+
+    keyboard.appendChild(key);
+    addKeyEvents(key, midi);
+  }
+}
+
+function addKeyEvents(element, midi) {
+  element.addEventListener("pointerdown", async e => {
+    e.preventDefault();
+
+    try {
+      await ensurePiano();
+      playNote(midi);
+      element.classList.add("active");
+    } catch (err) {
+      statusText.textContent = "Could not load piano sound: " + err.message;
+    }
+  });
+
+  element.addEventListener("pointerup", () => {
+    element.classList.remove("active");
+  });
+
+  element.addEventListener("pointerleave", () => {
+    element.classList.remove("active");
+  });
+}
+
+function highlightNote(midi, active) {
+  const key = keyboard.querySelector(
+    `[data-midi="${midi}"]`
+  );
+
+  if (key) key.classList.toggle("active", active);
+}
+
+// Initialize automatic grand piano
+async function ensurePiano() {
+  if (!audioContext) {
+    audioContext = new (
+      window.AudioContext || window.webkitAudioContext
+    )();
+  }
+
+  if (audioContext.state === "suspended") {
+    await audioContext.resume();
+  }
+
+  if (!piano) {
+    statusText.textContent = "Loading grand piano sound...";
+
+    piano = await Soundfont.instrument(
+      audioContext,
+      "acoustic_grand_piano",
+      {
+        soundfont: "MusyngKite",
+        gain: 0.8
+      }
+    );
+  }
+}
+
+function playNote(midi) {
+  if (!piano || !audioContext) return;
+
+  const note = noteName(midi);
+
+  piano.play(note, audioContext.currentTime, {
+    gain: 0.9
+  });
+}
+
+// Ask permission only when the user clicks Start
+async function startListening() {
+  try {
+    document.getElementById("startBtn").disabled = true;
+    statusText.textContent = "Requesting microphone permission...";
+
+    await ensurePiano();
+
+    const selectedDevice = micSelect.value;
+
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: selectedDevice
+        ? { deviceId: { exact: selectedDevice } }
+        : true
+    });
+
+    // Populate microphone choices after permission is granted
+    await loadMicrophones();
+
+    audioContext = audioContext ||
+      new (window.AudioContext || window.webkitAudioContext)();
+
+    micSource = audioContext.createMediaStreamSource(micStream);
+
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 4096;
+    analyser.smoothingTimeConstant = 0;
+
+    micSource.connect(analyser);
+
+    listening = true;
+
+    document.getElementById("stopBtn").disabled = false;
+    statusText.textContent = "Listening! Play a note on your piano.";
+
+    detectLoop();
+
+  } catch (err) {
+    statusText.textContent =
+      "Microphone error: " + err.message +
+      ". Allow microphone access and try again.";
+
+    document.getElementById("startBtn").disabled = false;
+  }
+}
+
+async function loadMicrophones() {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const microphones = devices.filter(d => d.kind === "audioinput");
+
+  const previous = micSelect.value;
+  micSelect.innerHTML = "";
+
+  microphones.forEach((mic, index) => {
+    const option = document.createElement("option");
+    option.value = mic.deviceId;
+    option.textContent = mic.label || "Microphone " + (index + 1);
+    micSelect.appendChild(option);
+  });
+
+  if (previous) micSelect.value = previous;
+}
+
+function stopListening() {
+  listening = false;
+
+  if (animationId) cancelAnimationFrame(animationId);
+
+  if (micStream) {
+    micStream.getTracks().forEach(track => track.stop());
+  }
+
+  if (micSource) micSource.disconnect();
+
+  currentDetectedNote = null;
+  detectedText.textContent = "---";
+
+  document.getElementById("startBtn").disabled = false;
+  document.getElementById("stopBtn").disabled = true;
+
+  statusText.textContent = "Microphone stopped.";
+}
+
+function detectLoop() {
+  if (!listening) return;
+
+  const buffer = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(buffer);
+
+  const frequency = detectPitch(buffer);
+
+  if (frequency > 0) {
+    const midi = Math.round(
+      69 + 12 * Math.log2(frequency / 440)
+    );
+
+    if (midi >= FIRST_NOTE && midi <= LAST_NOTE) {
+      const note = noteName(midi);
+      detectedText.textContent = note;
+
+      // Play only when the detected note changes
+      const now = performance.now();
+
+      if (
+        midi !== currentDetectedNote &&
+        now - lastPlayedTime > 100
+      ) {
+        currentDetectedNote = midi;
+        lastPlayedTime = now;
+        playNote(midi);
+      }
+    }
+  } else {
+    currentDetectedNote = null;
+    detectedText.textContent = "---";
+  }
+
+  animationId = requestAnimationFrame(detectLoop);
+}
+
+// YIN-style pitch detection
+function detectPitch(buffer) {
+  const sampleRate = audioContext.sampleRate;
+  const size = buffer.length;
+
+  let rms = 0;
+
+  for (let i = 0; i < size; i++) {
+    rms += buffer[i] * buffer[i];
+  }
+
+  rms = Math.sqrt(rms / size);
+
+  if (rms < 0.012) return -1;
+
+  const minFreq = 65;
+  const maxFreq = 1000;
+
+  const minLag = Math.floor(sampleRate / maxFreq);
+  const maxLag = Math.floor(sampleRate / minFreq);
+
+  const differences = new Float32Array(maxLag + 1);
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let difference = 0;
+
+    for (let i = 0; i < size - maxLag; i++) {
+      const delta = buffer[i] - buffer[i + lag];
+      difference += delta * delta;
+    }
+
+    differences[lag] = difference;
+  }
+
+  let bestLag = -1;
+  let bestDifference = Infinity;
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    if (differences[lag] < bestDifference) {
+      bestDifference = differences[lag];
+      bestLag = lag;
+    }
+  }
+
+  if (bestLag < 0) return -1;
+
+  // Refine frequency between neighboring lag values
+  const left = differences[bestLag - 1];
+  const middle = differences[bestLag];
+  const right = differences[bestLag + 1];
+
+  const denominator = left - 2 * middle + right;
+
+  let adjustment = 0;
+
+  if (denominator !== 0) {
+    adjustment = 0.5 * (left - right) / denominator;
+  }
+
+  const refinedLag = bestLag + adjustment;
+
+  return sampleRate / refinedLag;
+}
+
+createKeyboard();
+</script>
+
+</body>
+</html>
